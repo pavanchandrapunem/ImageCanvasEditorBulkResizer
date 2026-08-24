@@ -1,0 +1,5004 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>Image Canvas Editor & Bulk Resizer</title>
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+
+<style>
+    body {
+        font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .drop-zone {
+        transition: all .2s ease;
+    }
+
+    .drop-zone.dragover {
+        transform: scale(1.01);
+        border-color: #4f46e5;
+        background: #eef2ff;
+    }
+
+    .spinner {
+        width: 24px;
+        height: 24px;
+        border: 3px solid #e5e7eb;
+        border-top-color: #4f46e5;
+        border-radius: 50%;
+        animation: spin .8s linear infinite;
+        flex-shrink: 0;
+    }
+
+    @keyframes spin {
+        to { transform: rotate(360deg); }
+    }
+
+    .status-icon {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        color: white;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        flex-shrink: 0;
+    }
+
+    .success-icon {
+        background: #16a34a;
+    }
+
+    .error-icon {
+        background: #dc2626;
+    }
+
+    .download-disabled {
+        pointer-events: none;
+        opacity: .45;
+        cursor: not-allowed;
+    }
+
+    /*
+        Canvas viewport.
+
+        The actual editable canvas is drawn inside this area.
+        The browser scales the preview to fit the available
+        screen while the internal canvas keeps the selected
+        output dimensions.
+    */
+
+    /*
+        Full-width canvas editor.
+
+        The internal canvas keeps its exact export dimensions
+        (750x750, 900x900, custom, etc.), while the visible CSS
+        preview is scaled to fit the available RHS viewport.
+
+        This prevents large canvases from making the page
+        unnecessarily tall.
+    */
+
+    #canvasViewport {
+        position: relative;
+        width: 100%;
+        height: clamp(460px, 68vh, 760px);
+        min-height: 460px;
+        background:
+            repeating-conic-gradient(
+                #e5e7eb 0% 25%,
+                #f9fafb 0% 50%
+            ) 50% / 20px 20px;
+        border-radius: 16px;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 28px 76px;
+        box-sizing: border-box;
+        user-select: none;
+    }
+
+
+    /*
+        The internal canvas dimensions remain the real
+        selected dimensions.
+
+        JavaScript calculates a responsive CSS display size
+        so 750x750 and 900x900 remain easy to view.
+    */
+
+    #previewCanvas {
+        display: block;
+        flex: 0 0 auto;
+        background: white;
+        box-shadow: 0 10px 35px rgba(0,0,0,.20);
+        cursor: grab;
+        touch-action: none;
+    }
+
+
+    #previewCanvas.dragging {
+        cursor: grabbing;
+    }
+
+
+    .slide-button {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 5;
+        width: 48px;
+        height: 48px;
+        border-radius: 9999px;
+        background: rgba(17, 24, 39, .78);
+        color: white;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 28px;
+        line-height: 1;
+        transition: all .15s ease;
+        box-shadow: 0 5px 18px rgba(0,0,0,.25);
+    }
+
+    .slide-button:hover {
+        background: rgba(17, 24, 39, .95);
+        transform: translateY(-50%) scale(1.05);
+    }
+
+    .slide-button:disabled {
+        opacity: .25;
+        cursor: not-allowed;
+        transform: translateY(-50%);
+    }
+
+    #previousButton {
+        left: 14px;
+    }
+
+    #nextButton {
+        right: 14px;
+    }
+
+    .thumbnail {
+        width: 78px;
+        height: 78px;
+        object-fit: contain;
+        background: #f3f4f6;
+        border: 2px solid transparent;
+        border-radius: 10px;
+        cursor: pointer;
+        padding: 3px;
+    }
+
+    .thumbnail.active {
+        border-color: #4f46e5;
+        box-shadow: 0 0 0 2px #c7d2fe;
+    }
+
+    .thumbnail-container {
+        scrollbar-width: thin;
+    }
+
+    .range-value {
+        min-width: 64px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .control-label {
+        font-size: .875rem;
+        font-weight: 600;
+        color: #374151;
+    }
+</style>
+</head>
+
+
+<body class="bg-gray-100 min-h-screen">
+
+<div class="w-full px-4 sm:px-6 lg:px-8 py-6">
+
+    <!-- HEADER -->
+    <div class="text-center mb-8">
+
+        <h1 class="text-3xl md:text-4xl font-bold text-gray-900">
+            Image Canvas Editor & Bulk Resizer
+        </h1>
+
+        <p class="mt-3 text-gray-600">
+            Upload images, edit each image manually on a white canvas, and export the processed images.
+        </p>
+
+        <p class="mt-1 text-sm text-gray-500">
+            No automatic white-margin detection or automatic image resizing is used.
+        </p>
+
+    </div>
+
+
+    <!-- ======================================================
+         1. UPLOAD
+    ======================================================= -->
+
+    <div class="w-full bg-white rounded-2xl shadow-sm p-6 mb-6">
+
+        <h2 class="text-lg font-semibold text-gray-900 mb-4">
+            1. Upload Images
+        </h2>
+
+
+        <div id="dropZone"
+             class="drop-zone border-2 border-dashed border-gray-300 rounded-xl p-10 text-center cursor-pointer hover:border-indigo-400 hover:bg-gray-50">
+
+            <div class="text-5xl mb-4">
+                🖼️
+            </div>
+
+            <p class="text-lg font-medium text-gray-800">
+                Drag & Drop Images or ZIP File Here
+            </p>
+
+            <p class="text-gray-500 my-2">
+                or
+            </p>
+
+            <button id="browseButton"
+                    type="button"
+                    class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium">
+                Choose Files
+            </button>
+
+            <input id="fileInput"
+                   type="file"
+                   multiple
+                   accept="image/*,.zip,application/zip"
+                   class="hidden">
+
+            <p class="text-xs text-gray-400 mt-4">
+                Supports JPG, JPEG, PNG, WEBP, BMP, GIF, TIFF and ZIP.
+            </p>
+
+        </div>
+
+
+        <!-- FILE INFORMATION -->
+
+        <div id="fileInfo"
+             class="hidden mt-4 p-4 bg-gray-50 rounded-lg">
+
+            <div class="flex items-center justify-between gap-4">
+
+                <div class="min-w-0">
+
+                    <p id="fileName"
+                       class="font-medium text-gray-800 truncate">
+                        -
+                    </p>
+
+                    <p id="fileSize"
+                       class="text-sm text-gray-500">
+                        -
+                    </p>
+
+                </div>
+
+                <button id="removeFile"
+                        class="text-red-600 hover:text-red-800 text-sm font-medium whitespace-nowrap">
+                    Remove
+                </button>
+
+            </div>
+
+        </div>
+
+
+        <!-- COUNT -->
+
+        <div id="imageCountInfo"
+             class="hidden mt-3">
+
+            <span id="imageCount"
+                  class="inline-flex px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full text-sm font-semibold">
+                0 images
+            </span>
+
+        </div>
+
+    </div>
+
+
+    <!-- ======================================================
+         2. IMAGE EDITOR
+    ======================================================= -->
+
+    <div id="editorSection"
+         class="hidden w-full bg-white rounded-2xl shadow-sm p-6 mb-6">
+
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-5">
+
+            <div>
+
+                <h2 class="text-lg font-semibold text-gray-900">
+                    2. Canvas Editor
+                </h2>
+
+                <p class="text-sm text-gray-500 mt-1">
+                    Select an image, change the canvas size, then manually zoom and position the image.
+                </p>
+
+            </div>
+
+            <div class="flex items-center gap-2">
+
+                <span id="slideCounter"
+                      class="px-3 py-1 bg-gray-100 rounded-full text-sm font-semibold text-gray-700">
+                    1 / 1
+                </span>
+
+                <span id="currentImageDimensions"
+                      class="px-3 py-1 bg-indigo-50 rounded-full text-sm font-semibold text-indigo-700">
+                    -
+                </span>
+
+            </div>
+
+        </div>
+
+
+        <!-- ==================================================
+             MAIN EDITOR:
+             LHS = CONTROLS
+             RHS = CANVAS
+        =================================================== -->
+
+        <div class="grid grid-cols-1 lg:grid-cols-[330px_minmax(0,1fr)] xl:grid-cols-[370px_minmax(0,1fr)] gap-6 items-start w-full">
+
+
+            <!-- ==================================================
+                 LEFT SIDE CONTROLS
+            =================================================== -->
+
+            <div class="space-y-5">
+
+
+                <!-- CANVAS SIZE -->
+
+                <div class="border border-gray-200 rounded-xl p-5">
+
+                    <h3 class="font-semibold text-gray-800 mb-4">
+                        Canvas Size
+                    </h3>
+
+                    <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-2 gap-2">
+
+                        <button class="canvas-size-button px-3 py-2 rounded-lg border-2 border-gray-200 hover:border-indigo-500 text-sm font-medium"
+                                data-width="250"
+                                data-height="250">
+                            250 × 250
+                        </button>
+
+                        <button class="canvas-size-button px-3 py-2 rounded-lg border-2 border-gray-200 hover:border-indigo-500 text-sm font-medium"
+                                data-width="400"
+                                data-height="400">
+                            400 × 400
+                        </button>
+
+                        <button class="canvas-size-button px-3 py-2 rounded-lg border-2 border-gray-200 hover:border-indigo-500 text-sm font-medium"
+                                data-width="500"
+                                data-height="500">
+                            500 × 500
+                        </button>
+
+                        <button class="canvas-size-button px-3 py-2 rounded-lg border-2 border-gray-200 hover:border-indigo-500 text-sm font-medium"
+                                data-width="750"
+                                data-height="750">
+                            750 × 750
+                        </button>
+
+                        <button class="canvas-size-button px-3 py-2 rounded-lg border-2 border-gray-200 hover:border-indigo-500 text-sm font-medium"
+                                data-width="900"
+                                data-height="900">
+                            900 × 900
+                        </button>
+
+                        <button id="customCanvasButton"
+                                class="px-3 py-2 rounded-lg border-2 border-gray-200 hover:border-indigo-500 text-sm font-medium">
+                            Custom
+                        </button>
+
+                    </div>
+
+
+                    <div id="customCanvasContainer"
+                         class="hidden mt-4 grid grid-cols-2 gap-3">
+
+                        <div>
+
+                            <label class="control-label block mb-1">
+                                Width
+                            </label>
+
+                            <input id="canvasWidthInput"
+                                   type="number"
+                                   min="1"
+                                   max="10000"
+                                   value="500"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg">
+
+                        </div>
+
+
+                        <div>
+
+                            <label class="control-label block mb-1">
+                                Height
+                            </label>
+
+                            <input id="canvasHeightInput"
+                                   type="number"
+                                   min="1"
+                                   max="10000"
+                                   value="500"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg">
+
+                        </div>
+
+                    </div>
+
+
+                    <div class="mt-4 flex flex-wrap items-center gap-2">
+
+                        <span class="text-sm text-gray-500">
+                            Current:
+                        </span>
+
+                        <span id="canvasSizeLabel"
+                              class="px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full text-sm font-semibold">
+                            500 × 500
+                        </span>
+
+                    </div>
+
+                </div>
+
+
+                <!-- IMAGE CONTROLS -->
+
+                <div class="border border-gray-200 rounded-xl p-5">
+
+                    <div class="flex items-center justify-between gap-3 mb-5">
+
+                        <h3 class="font-semibold text-gray-800">
+                            Image Controls
+                        </h3>
+
+                        <button id="centerImageButton"
+                                type="button"
+                                class="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm font-medium whitespace-nowrap">
+                            Center Image
+                        </button>
+
+                    </div>
+
+
+                    <!-- ZOOM -->
+
+                    <div class="mb-6">
+
+                        <div class="flex items-center justify-between mb-2">
+
+                            <label class="control-label">
+                                Zoom
+                            </label>
+
+                            <div class="flex items-center gap-1">
+
+                                <input id="zoomNumber"
+                                       type="number"
+                                       min="10"
+                                       max="500"
+                                       step="1"
+                                       value="100"
+                                       class="w-20 px-2 py-1 border border-gray-300 rounded-md text-sm text-right focus:outline-none focus:ring-2 focus:ring-indigo-500">
+
+                                <span class="text-sm text-gray-500">
+                                    %
+                                </span>
+
+                            </div>
+
+                        </div>
+
+
+                        <input id="zoomSlider"
+                               type="range"
+                               min="10"
+                               max="500"
+                               step="1"
+                               value="100"
+                               class="w-full accent-indigo-600">
+
+                        <p class="text-xs text-gray-400 mt-1">
+                            Range: 10% – 500%
+                        </p>
+
+                    </div>
+
+
+                    <!-- X POSITION -->
+
+                    <div class="mb-6">
+
+                        <div class="flex items-center justify-between mb-2">
+
+                            <label class="control-label">
+                                Horizontal Position (X)
+                            </label>
+
+                            <div class="flex items-center gap-1">
+
+                                <input id="xNumber"
+                                       type="number"
+                                       min="-5000"
+                                       max="5000"
+                                       step="1"
+                                       value="0"
+                                       class="w-24 px-2 py-1 border border-gray-300 rounded-md text-sm text-right focus:outline-none focus:ring-2 focus:ring-indigo-500">
+
+                                <span class="text-xs text-gray-500">
+                                    px
+                                </span>
+
+                            </div>
+
+                        </div>
+
+
+                        <input id="xSlider"
+                               type="range"
+                               min="-5000"
+                               max="5000"
+                               step="1"
+                               value="0"
+                               class="w-full accent-indigo-600">
+
+                        <p class="text-xs text-gray-400 mt-1">
+                            Negative = left &nbsp;|&nbsp; Positive = right
+                        </p>
+
+                    </div>
+
+
+                    <!-- Y POSITION -->
+
+                    <div>
+
+                        <div class="flex items-center justify-between mb-2">
+
+                            <label class="control-label">
+                                Vertical Position (Y)
+                            </label>
+
+                            <div class="flex items-center gap-1">
+
+                                <input id="yNumber"
+                                       type="number"
+                                       min="-5000"
+                                       max="5000"
+                                       step="1"
+                                       value="0"
+                                       class="w-24 px-2 py-1 border border-gray-300 rounded-md text-sm text-right focus:outline-none focus:ring-2 focus:ring-indigo-500">
+
+                                <span class="text-xs text-gray-500">
+                                    px
+                                </span>
+
+                            </div>
+
+                        </div>
+
+
+                        <input id="ySlider"
+                               type="range"
+                               min="-5000"
+                               max="5000"
+                               step="1"
+                               value="0"
+                               class="w-full accent-indigo-600">
+
+                        <p class="text-xs text-gray-400 mt-1">
+                            Negative = up &nbsp;|&nbsp; Positive = down
+                        </p>
+
+                    </div>
+
+
+                    <div class="mt-5 p-3 bg-gray-50 rounded-lg">
+
+                        <p class="text-xs text-gray-500">
+                            You can drag the image directly, enter exact numerical values, or hold
+                            <strong>Alt</strong> and use the mouse wheel over the canvas to zoom.
+                        </p>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+
+            <!-- ==================================================
+                 RIGHT SIDE CANVAS
+            =================================================== -->
+
+            <div class="min-w-0">
+
+                <div class="flex items-center justify-between gap-3 mb-3">
+
+                    <div>
+                        <p class="text-sm font-semibold text-gray-800">
+                            Editable Canvas
+                        </p>
+                        <p class="text-xs text-gray-500">
+                            Preview automatically fits the available space
+                        </p>
+                    </div>
+
+                    <span id="canvasPreviewSize"
+                          class="px-3 py-1 bg-gray-100 rounded-full text-xs font-semibold text-gray-700 whitespace-nowrap">
+                        500 × 500
+                    </span>
+
+                </div>
+
+                <div id="canvasViewport">
+
+                    <button id="previousButton"
+                            class="slide-button"
+                            type="button"
+                            aria-label="Previous image">
+                        ‹
+                    </button>
+
+
+                    <canvas id="previewCanvas"></canvas>
+
+
+                    <button id="nextButton"
+                            class="slide-button"
+                            type="button"
+                            aria-label="Next image">
+                        ›
+                    </button>
+
+                </div>
+
+
+                <!-- CURRENT FILE -->
+
+                <div class="mt-3 text-center">
+
+                    <p id="currentImageName"
+                       class="font-semibold text-gray-800 truncate">
+                        -
+                    </p>
+
+                    <p class="text-xs text-gray-500 mt-1">
+                        Drag the image inside the canvas to reposition it.
+                    </p>
+
+                </div>
+
+
+                <!-- THUMBNAILS -->
+
+                <div id="thumbnailContainer"
+                     class="thumbnail-container flex gap-3 overflow-x-auto mt-5 pb-2">
+                </div>
+
+
+                <div class="mt-4 p-4 bg-indigo-50 rounded-xl">
+
+                    <p class="text-sm font-medium text-indigo-900">
+                        Current image settings are preserved.
+                    </p>
+
+                    <p class="text-xs text-indigo-700 mt-1">
+                        Move between images using the left/right buttons. Each image remembers its own zoom and position.
+                    </p>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- ======================================================
+         3. OUTPUT OPTIONS
+    ======================================================= -->
+
+    <div id="outputSection"
+         class="hidden w-full bg-white rounded-2xl shadow-sm p-6 mb-6">
+
+        <h2 class="text-lg font-semibold text-gray-900 mb-4">
+            3. Output Options
+        </h2>
+
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+
+
+            <!-- FORMAT -->
+
+            <div>
+
+                <label class="control-label block mb-2">
+                    Output Image Format
+                </label>
+
+                <select id="outputFormat"
+                        class="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500">
+
+                    <option value="original">
+                        Keep original format
+                    </option>
+
+                    <option value="png">
+                        PNG
+                    </option>
+
+                    <option value="jpeg">
+                        JPEG
+                    </option>
+
+                    <option value="webp">
+                        WEBP
+                    </option>
+
+                </select>
+
+                <p class="text-xs text-gray-400 mt-2">
+                    GIF/TIFF/BMP are exported as PNG because the browser Canvas API cannot reliably encode those formats.
+                </p>
+
+            </div>
+
+
+            <!-- DOWNLOAD MODE -->
+
+            <div>
+
+                <label class="control-label block mb-2">
+                    Download Mode
+                </label>
+
+                <div class="p-3 bg-gray-50 rounded-lg text-sm text-gray-600">
+
+                    <p>
+                        <strong>1–15 images:</strong>
+                        individual image downloads
+                    </p>
+
+                    <p class="mt-1">
+                        <strong>16+ images:</strong>
+                        one ZIP file
+                    </p>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- ======================================================
+         PROCESS
+    ======================================================= -->
+
+    <div id="processSection"
+         class="hidden w-full text-center mb-6">
+
+        <button id="processButton"
+                class="px-8 py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold text-lg shadow-sm">
+            Export Processed Images
+        </button>
+
+    </div>
+
+
+    <!-- ======================================================
+         PROGRESS
+    ======================================================= -->
+
+    <div id="progressSection"
+         class="hidden w-full bg-white rounded-2xl shadow-sm p-6 mb-6">
+
+        <div class="flex items-center justify-between mb-3">
+
+            <div class="flex items-center gap-3">
+
+                <div id="progressIcon"
+                     class="spinner">
+                </div>
+
+                <span id="progressText"
+                      class="font-medium text-gray-800">
+                    Preparing...
+                </span>
+
+            </div>
+
+
+            <span id="progressPercent"
+                  class="font-semibold text-indigo-600">
+                0%
+            </span>
+
+        </div>
+
+
+        <div class="w-full h-3 bg-gray-200 rounded-full overflow-hidden">
+
+            <div id="progressBar"
+                 class="h-full bg-indigo-600 rounded-full"
+                 style="width:0%">
+            </div>
+
+        </div>
+
+
+        <div class="flex justify-between mt-3 text-sm text-gray-500 gap-4">
+
+            <span id="processedCount">
+                0 / 0
+            </span>
+
+            <span id="currentFile"
+                  class="truncate text-right">
+                -
+            </span>
+
+        </div>
+
+    </div>
+
+
+    <!-- ======================================================
+         RESULT
+    ======================================================= -->
+
+    <div id="resultSection"
+         class="hidden w-full bg-white rounded-2xl shadow-sm p-6">
+
+        <div class="text-center">
+
+            <div class="text-5xl mb-3">
+                🎉
+            </div>
+
+            <h2 class="text-2xl font-bold text-gray-900">
+                Processing Complete
+            </h2>
+
+            <p id="resultSummary"
+               class="text-gray-500 mt-2">
+                -
+            </p>
+
+
+            <!-- ZIP -->
+
+            <a id="downloadButton"
+               href="#"
+               class="hidden download-disabled inline-block mt-5 px-7 py-3 bg-green-600 hover:bg-green-700 text-white rounded-xl font-semibold">
+                Download ZIP
+            </a>
+
+
+            <!-- DIRECT DOWNLOADS -->
+
+            <div id="directDownloadsContainer"
+                 class="hidden mt-5">
+
+                <p class="text-sm text-gray-500 mb-3">
+                    Your images are ready. Download them individually:
+                </p>
+
+                <div id="directDownloads"
+                     class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
+                </div>
+
+            </div>
+
+        </div>
+
+
+        <!-- ERRORS -->
+
+        <div id="errorContainer"
+             class="hidden mt-6">
+
+            <h3 class="font-semibold text-red-600 mb-2">
+                Files that could not be processed
+            </h3>
+
+            <div id="errorList"
+                 class="max-h-60 overflow-y-auto bg-red-50 rounded-lg p-4 text-sm text-red-700">
+            </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- FOOTER -->
+
+    <div class="w-full text-center mt-8 text-sm text-gray-400">
+
+        <p>
+            All processing happens locally in your browser.
+        </p>
+
+        <p class="mt-1">
+            No images are uploaded to a server.
+        </p>
+
+    </div>
+
+</div>
+
+
+<script>
+"use strict";
+
+
+/* ============================================================
+   GLOBAL STATE
+============================================================ */
+
+let uploadedFiles = [];
+
+let uploadMode = "";
+
+let imageEntries = [];
+
+let currentImageIndex = 0;
+
+let outputZipUrl = null;
+
+let directDownloadUrls = [];
+
+let isDraggingImage = false;
+
+let dragStartX = 0;
+
+let dragStartY = 0;
+
+let dragStartImageX = 0;
+
+let dragStartImageY = 0;
+
+
+/*
+    Every image has its own editing state.
+
+    x and y:
+        Position relative to the center of the canvas.
+
+    zoom:
+        1 = 100%
+
+    baseScale:
+        The initial scale used to make the image fit
+        inside the canvas when first loaded.
+
+    The user can then manually change zoom.
+*/
+
+let imageStates = [];
+
+
+/*
+    Current canvas dimensions.
+*/
+
+let canvasWidth = 500;
+
+let canvasHeight = 500;
+
+
+/* ============================================================
+   DOM
+============================================================ */
+
+const dropZone =
+    document.getElementById(
+        "dropZone"
+    );
+
+const browseButton =
+    document.getElementById(
+        "browseButton"
+    );
+
+const fileInput =
+    document.getElementById(
+        "fileInput"
+    );
+
+const fileInfo =
+    document.getElementById(
+        "fileInfo"
+    );
+
+const fileName =
+    document.getElementById(
+        "fileName"
+    );
+
+const fileSize =
+    document.getElementById(
+        "fileSize"
+    );
+
+const removeFile =
+    document.getElementById(
+        "removeFile"
+    );
+
+const imageCountInfo =
+    document.getElementById(
+        "imageCountInfo"
+    );
+
+const imageCount =
+    document.getElementById(
+        "imageCount"
+    );
+
+
+const editorSection =
+    document.getElementById(
+        "editorSection"
+    );
+
+const canvasViewport =
+    document.getElementById(
+        "canvasViewport"
+    );
+
+const previewCanvas =
+    document.getElementById(
+        "previewCanvas"
+    );
+
+const previousButton =
+    document.getElementById(
+        "previousButton"
+    );
+
+const nextButton =
+    document.getElementById(
+        "nextButton"
+    );
+
+const slideCounter =
+    document.getElementById(
+        "slideCounter"
+    );
+
+const currentImageName =
+    document.getElementById(
+        "currentImageName"
+    );
+
+const currentImageDimensions =
+    document.getElementById(
+        "currentImageDimensions"
+    );
+
+const thumbnailContainer =
+    document.getElementById(
+        "thumbnailContainer"
+    );
+
+
+const canvasSizeButtons =
+    document.querySelectorAll(
+        ".canvas-size-button"
+    );
+
+const customCanvasButton =
+    document.getElementById(
+        "customCanvasButton"
+    );
+
+const customCanvasContainer =
+    document.getElementById(
+        "customCanvasContainer"
+    );
+
+const canvasWidthInput =
+    document.getElementById(
+        "canvasWidthInput"
+    );
+
+const canvasHeightInput =
+    document.getElementById(
+        "canvasHeightInput"
+    );
+
+const canvasSizeLabel =
+    document.getElementById(
+        "canvasSizeLabel"
+    );
+
+const canvasPreviewSize =
+    document.getElementById(
+        "canvasPreviewSize"
+    );
+
+
+const zoomSlider =
+    document.getElementById(
+        "zoomSlider"
+    );
+
+const zoomNumber =
+    document.getElementById(
+        "zoomNumber"
+    );
+
+const xSlider =
+    document.getElementById(
+        "xSlider"
+    );
+
+const xNumber =
+    document.getElementById(
+        "xNumber"
+    );
+
+const ySlider =
+    document.getElementById(
+        "ySlider"
+    );
+
+const yNumber =
+    document.getElementById(
+        "yNumber"
+    );
+
+const centerImageButton =
+    document.getElementById(
+        "centerImageButton"
+    );
+
+
+const outputSection =
+    document.getElementById(
+        "outputSection"
+    );
+
+const outputFormat =
+    document.getElementById(
+        "outputFormat"
+    );
+
+const processSection =
+    document.getElementById(
+        "processSection"
+    );
+
+const processButton =
+    document.getElementById(
+        "processButton"
+    );
+
+
+const progressSection =
+    document.getElementById(
+        "progressSection"
+    );
+
+const progressIcon =
+    document.getElementById(
+        "progressIcon"
+    );
+
+const progressBar =
+    document.getElementById(
+        "progressBar"
+    );
+
+const progressPercent =
+    document.getElementById(
+        "progressPercent"
+    );
+
+const progressText =
+    document.getElementById(
+        "progressText"
+    );
+
+const processedCount =
+    document.getElementById(
+        "processedCount"
+    );
+
+const currentFile =
+    document.getElementById(
+        "currentFile"
+    );
+
+
+const resultSection =
+    document.getElementById(
+        "resultSection"
+    );
+
+const resultSummary =
+    document.getElementById(
+        "resultSummary"
+    );
+
+const downloadButton =
+    document.getElementById(
+        "downloadButton"
+    );
+
+const directDownloadsContainer =
+    document.getElementById(
+        "directDownloadsContainer"
+    );
+
+const directDownloads =
+    document.getElementById(
+        "directDownloads"
+    );
+
+const errorContainer =
+    document.getElementById(
+        "errorContainer"
+    );
+
+const errorList =
+    document.getElementById(
+        "errorList"
+    );
+
+
+/* ============================================================
+   SUPPORTED EXTENSIONS
+============================================================ */
+
+const supportedExtensions = [
+    "jpg",
+    "jpeg",
+    "png",
+    "webp",
+    "bmp",
+    "gif",
+    "tif",
+    "tiff"
+];
+
+
+/* ============================================================
+   HELPERS
+============================================================ */
+
+function getExtension(filename) {
+
+    const parts =
+        filename.split(".");
+
+    if (parts.length <= 1) {
+        return "";
+    }
+
+    return parts
+        .pop()
+        .toLowerCase();
+}
+
+
+function removeExtension(filename) {
+
+    const index =
+        filename.lastIndexOf(".");
+
+    if (index === -1) {
+        return filename;
+    }
+
+    return filename.substring(
+        0,
+        index
+    );
+}
+
+
+function formatBytes(bytes) {
+
+    if (bytes === 0) {
+        return "0 Bytes";
+    }
+
+    const units = [
+        "Bytes",
+        "KB",
+        "MB",
+        "GB",
+        "TB"
+    ];
+
+    const index =
+        Math.floor(
+            Math.log(bytes) /
+            Math.log(1024)
+        );
+
+    return (
+        parseFloat(
+            (
+                bytes /
+                Math.pow(
+                    1024,
+                    index
+                )
+            ).toFixed(2)
+        ) +
+        " " +
+        units[index]
+    );
+}
+
+
+/* ============================================================
+   IMAGE LOADING
+============================================================ */
+
+function loadImage(blob) {
+
+    return new Promise(
+        (
+            resolve,
+            reject
+        ) => {
+
+            const url =
+                URL.createObjectURL(
+                    blob
+                );
+
+            const img =
+                new Image();
+
+            img.onload =
+                () => {
+
+                    URL.revokeObjectURL(
+                        url
+                    );
+
+                    resolve(img);
+                };
+
+            img.onerror =
+                () => {
+
+                    URL.revokeObjectURL(
+                        url
+                    );
+
+                    reject(
+                        new Error(
+                            "Browser could not decode this image."
+                        )
+                    );
+                };
+
+            img.src =
+                url;
+        }
+    );
+}
+
+
+/* ============================================================
+   OUTPUT FORMAT
+============================================================ */
+
+function getOutputSettings(filename) {
+
+    const originalExtension =
+        getExtension(
+            filename
+        );
+
+    const selected =
+        outputFormat.value;
+
+
+    if (
+        selected ===
+        "original"
+    ) {
+
+        if (
+            originalExtension ===
+                "jpg" ||
+            originalExtension ===
+                "jpeg"
+        ) {
+
+            return {
+                mime:
+                    "image/jpeg",
+
+                extension:
+                    originalExtension
+            };
+        }
+
+
+        if (
+            originalExtension ===
+                "png"
+        ) {
+
+            return {
+                mime:
+                    "image/png",
+
+                extension:
+                    "png"
+            };
+        }
+
+
+        if (
+            originalExtension ===
+                "webp"
+        ) {
+
+            return {
+                mime:
+                    "image/webp",
+
+                extension:
+                    "webp"
+            };
+        }
+
+
+        return {
+            mime:
+                "image/png",
+
+            extension:
+                "png"
+        };
+    }
+
+
+    if (
+        selected ===
+        "jpeg"
+    ) {
+
+        return {
+            mime:
+                "image/jpeg",
+
+            extension:
+                "jpg"
+        };
+    }
+
+
+    if (
+        selected ===
+        "webp"
+    ) {
+
+        return {
+            mime:
+                "image/webp",
+
+            extension:
+                "webp"
+        };
+    }
+
+
+    return {
+        mime:
+            "image/png",
+
+        extension:
+            "png"
+    };
+}
+
+
+/* ============================================================
+   RESET DOWNLOADS
+============================================================ */
+
+function resetDownloadButton() {
+
+    downloadButton.removeAttribute(
+        "href"
+    );
+
+    downloadButton.removeAttribute(
+        "download"
+    );
+
+    downloadButton.classList.add(
+        "download-disabled"
+    );
+}
+
+
+function clearDownloadUrls() {
+
+    directDownloadUrls.forEach(
+        url => {
+
+            URL.revokeObjectURL(
+                url
+            );
+        }
+    );
+
+    directDownloadUrls = [];
+}
+
+
+function resetResultDownloads() {
+
+    resetDownloadButton();
+
+    clearDownloadUrls();
+
+    directDownloads.innerHTML =
+        "";
+
+    directDownloadsContainer.classList.add(
+        "hidden"
+    );
+
+    downloadButton.classList.add(
+        "hidden"
+    );
+}
+
+
+/* ============================================================
+   PROGRESS ICON
+============================================================ */
+
+function startSpinner() {
+
+    progressIcon.className =
+        "spinner";
+
+    progressIcon.innerHTML =
+        "";
+}
+
+
+function stopSpinnerSuccess() {
+
+    progressIcon.className =
+        "status-icon success-icon";
+
+    progressIcon.innerHTML =
+        "✓";
+}
+
+
+function stopSpinnerError() {
+
+    progressIcon.className =
+        "status-icon error-icon";
+
+    progressIcon.innerHTML =
+        "×";
+}
+
+
+/* ============================================================
+   ZIP READING
+============================================================ */
+
+async function getZipImages(zip) {
+
+    const entries = [];
+
+
+    Object.keys(
+        zip.files
+    ).forEach(
+        path => {
+
+            const entry =
+                zip.files[path];
+
+
+            if (
+                entry.dir
+            ) {
+                return;
+            }
+
+
+            const extension =
+                getExtension(
+                    path
+                );
+
+
+            if (
+                supportedExtensions.includes(
+                    extension
+                )
+            ) {
+
+                entries.push({
+
+                    name:
+                        path,
+
+                    getBlob:
+                        () =>
+                            entry.async(
+                                "blob"
+                            )
+                });
+            }
+        }
+    );
+
+
+    return entries;
+}
+
+
+async function createImageEntries() {
+
+    if (
+        uploadMode ===
+        "zip"
+    ) {
+
+        const zip =
+            await JSZip.loadAsync(
+                uploadedFiles[0]
+            );
+
+        return getZipImages(
+            zip
+        );
+    }
+
+
+    if (
+        uploadMode ===
+        "images"
+    ) {
+
+        return uploadedFiles.map(
+            file => ({
+
+                name:
+                    file.name,
+
+                getBlob:
+                    async () =>
+                        file
+            })
+        );
+    }
+
+
+    return [];
+}
+
+
+/* ============================================================
+   UPLOAD INFORMATION
+============================================================ */
+
+function updateUploadInformation() {
+
+    if (
+        uploadedFiles.length === 0
+    ) {
+
+        fileInfo.classList.add(
+            "hidden"
+        );
+
+        imageCountInfo.classList.add(
+            "hidden"
+        );
+
+        return;
+    }
+
+
+    fileInfo.classList.remove(
+        "hidden"
+    );
+
+
+    if (
+        uploadMode ===
+        "zip"
+    ) {
+
+        fileName.textContent =
+            uploadedFiles[0].name;
+
+        fileSize.textContent =
+            formatBytes(
+                uploadedFiles[0].size
+            );
+
+        imageCountInfo.classList.add(
+            "hidden"
+        );
+
+    } else {
+
+        const totalSize =
+            uploadedFiles.reduce(
+                (
+                    total,
+                    file
+                ) =>
+                    total +
+                    file.size,
+                0
+            );
+
+
+        fileName.textContent =
+            `${uploadedFiles.length.toLocaleString()} images selected`;
+
+
+        fileSize.textContent =
+            formatBytes(
+                totalSize
+            );
+
+
+        imageCountInfo.classList.remove(
+            "hidden"
+        );
+
+
+        imageCount.textContent =
+            `${uploadedFiles.length.toLocaleString()} images`;
+    }
+}
+
+
+/* ============================================================
+   HANDLE UPLOAD
+============================================================ */
+
+async function handleFiles(
+    fileList
+) {
+
+    if (
+        !fileList ||
+        fileList.length === 0
+    ) {
+        return;
+    }
+
+
+    const files =
+        Array.from(
+            fileList
+        );
+
+
+    /*
+        A single ZIP is treated as ZIP input.
+    */
+
+    if (
+        files.length === 1 &&
+        files[0].name
+            .toLowerCase()
+            .endsWith(".zip")
+    ) {
+
+        uploadedFiles =
+            [files[0]];
+
+        uploadMode =
+            "zip";
+
+    } else {
+
+        const imageFiles =
+            files.filter(
+                file => {
+
+                    const extension =
+                        getExtension(
+                            file.name
+                        );
+
+
+                    return (
+                        file.type.startsWith(
+                            "image/"
+                        ) ||
+                        supportedExtensions.includes(
+                            extension
+                        )
+                    );
+                }
+            );
+
+
+        if (
+            imageFiles.length === 0
+        ) {
+
+            alert(
+                "No supported image files were selected."
+            );
+
+            return;
+        }
+
+
+        uploadedFiles =
+            imageFiles;
+
+        uploadMode =
+            "images";
+    }
+
+
+    /*
+        Clear old state.
+    */
+
+    imageEntries = [];
+
+    imageStates = [];
+
+    currentImageIndex = 0;
+
+
+    resetResultDownloads();
+
+
+    resultSection.classList.add(
+        "hidden"
+    );
+
+
+    progressSection.classList.add(
+        "hidden"
+    );
+
+
+    updateUploadInformation();
+
+
+    /*
+        Extract ZIP / create image entries.
+    */
+
+    try {
+
+        progressText.textContent =
+            "Reading uploaded images...";
+
+
+        const entries =
+            await createImageEntries();
+
+
+        if (
+            entries.length === 0
+        ) {
+
+            alert(
+                "No supported images were found."
+            );
+
+            return;
+        }
+
+
+        /*
+            Load all images so they can be displayed
+            in the slideshow immediately.
+        */
+
+        imageEntries = [];
+
+
+        for (
+            let i = 0;
+            i < entries.length;
+            i++
+        ) {
+
+            const entry =
+                entries[i];
+
+
+            try {
+
+                const blob =
+                    await entry.getBlob();
+
+
+                const img =
+                    await loadImage(
+                        blob
+                    );
+
+
+                imageEntries.push({
+
+                    name:
+                        entry.name,
+
+                    blob:
+                        blob,
+
+                    image:
+                        img,
+
+                    width:
+                        img.naturalWidth ||
+                        img.width,
+
+                    height:
+                        img.naturalHeight ||
+                        img.height
+
+                });
+
+            } catch (error) {
+
+                console.error(
+                    entry.name,
+                    error
+                );
+            }
+
+
+            /*
+                Keep browser responsive for large sets.
+            */
+
+            if (
+                i % 5 === 0
+            ) {
+
+                await new Promise(
+                    resolve =>
+                        setTimeout(
+                            resolve,
+                            0
+                        )
+                );
+            }
+        }
+
+
+        if (
+            imageEntries.length === 0
+        ) {
+
+            alert(
+                "None of the uploaded images could be decoded by the browser."
+            );
+
+            return;
+        }
+
+
+        /*
+            Create individual editing state.
+        */
+
+        imageStates =
+            imageEntries.map(
+                entry =>
+                    createInitialImageState(
+                        entry
+                    )
+            );
+
+
+        /*
+            Show editor.
+        */
+
+        editorSection.classList.remove(
+            "hidden"
+        );
+
+        outputSection.classList.remove(
+            "hidden"
+        );
+
+        processSection.classList.remove(
+            "hidden"
+        );
+
+
+        buildThumbnails();
+
+        updateEditor();
+
+
+    } catch (error) {
+
+        console.error(
+            error
+        );
+
+        alert(
+            "Could not read the uploaded images: " +
+            error.message
+        );
+    }
+}
+
+
+/* ============================================================
+   INITIAL IMAGE STATE
+============================================================ */
+
+function createInitialImageState(
+    entry
+) {
+
+    /*
+        IMPORTANT:
+        There is NO automatic white-margin detection.
+
+        The image is simply fitted proportionally to
+        the canvas when it is first loaded.
+
+        The user can manually zoom it afterward.
+    */
+
+    const fitScale =
+        Math.min(
+
+            canvasWidth /
+                entry.width,
+
+            canvasHeight /
+                entry.height
+        );
+
+
+    return {
+
+        x:
+            0,
+
+        y:
+            0,
+
+        zoom:
+            1,
+
+        baseScale:
+            fitScale
+    };
+}
+
+
+/* ============================================================
+   THUMBNAILS
+============================================================ */
+
+function buildThumbnails() {
+
+    thumbnailContainer.innerHTML =
+        "";
+
+
+    imageEntries.forEach(
+        (
+            entry,
+            index
+        ) => {
+
+            const thumbnail =
+                document.createElement(
+                    "img"
+                );
+
+
+            thumbnail.className =
+                "thumbnail";
+
+
+            thumbnail.src =
+                entry.image.src;
+
+
+            thumbnail.title =
+                entry.name;
+
+
+            thumbnail.dataset.index =
+                index;
+
+
+            thumbnail.addEventListener(
+                "click",
+                () => {
+
+                    currentImageIndex =
+                        index;
+
+                    updateEditor();
+                }
+            );
+
+
+            thumbnailContainer.appendChild(
+                thumbnail
+            );
+        }
+    );
+}
+
+
+function updateThumbnailSelection() {
+
+    const thumbnails =
+        thumbnailContainer.querySelectorAll(
+            ".thumbnail"
+        );
+
+
+    thumbnails.forEach(
+        (
+            thumbnail,
+            index
+        ) => {
+
+            thumbnail.classList.toggle(
+                "active",
+                index ===
+                    currentImageIndex
+            );
+        }
+    );
+}
+
+
+/* ============================================================
+   EDITOR UPDATE
+============================================================ */
+
+function updateEditor() {
+
+    if (
+        imageEntries.length === 0
+    ) {
+        return;
+    }
+
+
+    if (
+        currentImageIndex < 0
+    ) {
+        currentImageIndex = 0;
+    }
+
+
+    if (
+        currentImageIndex >=
+        imageEntries.length
+    ) {
+
+        currentImageIndex =
+            imageEntries.length - 1;
+    }
+
+
+    const entry =
+        imageEntries[
+            currentImageIndex
+        ];
+
+
+    const state =
+        imageStates[
+            currentImageIndex
+        ];
+
+
+    slideCounter.textContent =
+        `${currentImageIndex + 1} / ${imageEntries.length}`;
+
+
+    currentImageName.textContent =
+        entry.name;
+
+
+    currentImageDimensions.textContent =
+        `${entry.width} × ${entry.height}`;
+
+
+    previousButton.disabled =
+        currentImageIndex === 0;
+
+
+    nextButton.disabled =
+        currentImageIndex ===
+        imageEntries.length - 1;
+
+
+    /*
+        Update sliders.
+    */
+
+    const zoomPercent =
+        Math.round(
+            state.zoom * 100
+        );
+
+
+    zoomSlider.value =
+        zoomPercent;
+
+    zoomNumber.value =
+        zoomPercent;
+
+
+    xSlider.value =
+        Math.round(
+            state.x
+        );
+
+    xNumber.value =
+        Math.round(
+            state.x
+        );
+
+
+    ySlider.value =
+        Math.round(
+            state.y
+        );
+
+    yNumber.value =
+        Math.round(
+            state.y
+        );
+
+
+    /*
+        Draw canvas.
+    */
+
+    drawCanvas();
+
+
+    updateThumbnailSelection();
+}
+
+
+/* ============================================================
+   DRAW EDITABLE CANVAS
+============================================================ */
+
+function updateVisibleCanvasSize() {
+
+    /*
+        Keep the actual HTML canvas display size equal to the
+        selected canvas size.
+
+        The internal canvas width/height are also set to these
+        values, so there is a 1:1 relationship between the
+        selected canvas dimensions and the visible editing area.
+    */
+
+    previewCanvas.style.width =
+        `${canvasWidth}px`;
+
+    previewCanvas.style.height =
+        `${canvasHeight}px`;
+}
+
+
+function updateVisibleCanvasSize() {
+
+    /*
+        The canvas is NOT changed internally here.
+        Only its CSS display size is changed.
+
+        This gives us:
+            Internal canvas = exact export size
+            Visible canvas  = responsive preview size
+    */
+
+    const viewportRect =
+        canvasViewport.getBoundingClientRect();
+
+
+    const availableWidth =
+        Math.max(
+            100,
+            viewportRect.width - 110
+        );
+
+
+    const availableHeight =
+        Math.max(
+            100,
+            viewportRect.height - 55
+        );
+
+
+    const scale =
+        Math.min(
+
+            availableWidth /
+                canvasWidth,
+
+            availableHeight /
+                canvasHeight,
+
+            1
+        );
+
+
+    const displayWidth =
+        Math.max(
+            1,
+            Math.round(
+                canvasWidth * scale
+            )
+        );
+
+
+    const displayHeight =
+        Math.max(
+            1,
+            Math.round(
+                canvasHeight * scale
+            )
+        );
+
+
+    previewCanvas.style.width =
+        `${displayWidth}px`;
+
+    previewCanvas.style.height =
+        `${displayHeight}px`;
+}
+
+
+function drawCanvas() {
+
+    if (
+        imageEntries.length === 0
+    ) {
+        return;
+    }
+
+
+    const entry =
+        imageEntries[
+            currentImageIndex
+        ];
+
+
+    const state =
+        imageStates[
+            currentImageIndex
+        ];
+
+
+    /*
+        The internal canvas always uses the selected
+        output dimensions.
+    */
+
+    previewCanvas.width =
+        canvasWidth;
+
+    previewCanvas.height =
+        canvasHeight;
+
+    /*
+        Do this after setting the internal pixel dimensions because
+        changing canvas.width/height can reset rendering state.
+    */
+    updateVisibleCanvasSize();
+
+
+    const ctx =
+        previewCanvas.getContext(
+            "2d"
+        );
+
+
+    /*
+        White canvas.
+    */
+
+    ctx.clearRect(
+        0,
+        0,
+        canvasWidth,
+        canvasHeight
+    );
+
+
+    ctx.fillStyle =
+        "#ffffff";
+
+
+    ctx.fillRect(
+        0,
+        0,
+        canvasWidth,
+        canvasHeight
+    );
+
+
+    /*
+        Image scale.
+
+        baseScale makes the whole image initially fit
+        inside the canvas.
+
+        zoom is the user's manual multiplier.
+    */
+
+    const scale =
+        state.baseScale *
+        state.zoom;
+
+
+    const drawWidth =
+        entry.width *
+        scale;
+
+
+    const drawHeight =
+        entry.height *
+        scale;
+
+
+    /*
+        The image is centered by default.
+
+        x/y are manual offsets from the center.
+    */
+
+    const drawX =
+        (
+            canvasWidth -
+            drawWidth
+        ) / 2 +
+        state.x;
+
+
+    const drawY =
+        (
+            canvasHeight -
+            drawHeight
+        ) / 2 +
+        state.y;
+
+
+    ctx.imageSmoothingEnabled =
+        true;
+
+    ctx.imageSmoothingQuality =
+        "high";
+
+
+    ctx.drawImage(
+
+        entry.image,
+
+        drawX,
+        drawY,
+
+        drawWidth,
+        drawHeight
+    );
+}
+
+
+/* ============================================================
+   RESPONSIVE CANVAS PREVIEW
+============================================================ */
+
+/*
+    Recalculate the visible preview whenever the browser window
+    or editor width changes.
+
+    The actual canvas/export dimensions never change.
+*/
+
+window.addEventListener(
+    "resize",
+    () => {
+
+        if (
+            imageEntries.length > 0
+        ) {
+
+            updateVisibleCanvasSize();
+        }
+    }
+);
+
+
+if (
+    "ResizeObserver" in window
+) {
+
+    const canvasResizeObserver =
+        new ResizeObserver(
+            () => {
+
+                if (
+                    imageEntries.length > 0
+                ) {
+
+                    updateVisibleCanvasSize();
+                }
+            }
+        );
+
+
+    canvasResizeObserver.observe(
+        canvasViewport
+    );
+}
+
+
+/* ============================================================
+   CANVAS SIZE
+============================================================ */
+
+
+
+function setCanvasSize(
+    width,
+    height
+) {
+
+    width =
+        parseInt(width);
+
+    height =
+        parseInt(height);
+
+
+    if (
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width <= 0 ||
+        height <= 0
+    ) {
+
+        return;
+    }
+
+
+    canvasWidth =
+        width;
+
+    canvasHeight =
+        height;
+
+
+    canvasWidthInput.value =
+        width;
+
+    canvasHeightInput.value =
+        height;
+
+
+    canvasSizeLabel.textContent =
+        `${width} × ${height}`;
+
+    canvasPreviewSize.textContent =
+        `${width} × ${height}`;
+
+
+    /*
+        IMPORTANT:
+        When canvas changes, the image is NOT automatically
+        resized again based on white margins.
+
+        We only update the initial fit scale.
+
+        Existing manual zoom and position are preserved.
+    */
+
+    imageStates.forEach(
+        (
+            state,
+            index
+        ) => {
+
+            const entry =
+                imageEntries[index];
+
+
+            if (!entry) {
+                return;
+            }
+
+
+            state.baseScale =
+                Math.min(
+
+                    width /
+                        entry.width,
+
+                    height /
+                        entry.height
+                );
+        }
+    );
+
+
+    updateEditor();
+}
+
+
+/* ============================================================
+   CANVAS SIZE BUTTONS
+============================================================ */
+
+canvasSizeButtons.forEach(
+    button => {
+
+        button.addEventListener(
+            "click",
+            () => {
+
+                canvasSizeButtons.forEach(
+                    b => {
+
+                        b.classList.remove(
+                            "border-indigo-600",
+                            "bg-indigo-50",
+                            "text-indigo-700"
+                        );
+
+                        b.classList.add(
+                            "border-gray-200"
+                        );
+                    }
+                );
+
+
+                button.classList.remove(
+                    "border-gray-200"
+                );
+
+
+                button.classList.add(
+                    "border-indigo-600",
+                    "bg-indigo-50",
+                    "text-indigo-700"
+                );
+
+
+                customCanvasContainer.classList.add(
+                    "hidden"
+                );
+
+
+                setCanvasSize(
+
+                    button.dataset.width,
+
+                    button.dataset.height
+
+                );
+            }
+        );
+    }
+);
+
+
+if (
+    canvasSizeButtons.length > 0
+) {
+
+    canvasSizeButtons[2].click();
+}
+
+
+/* ============================================================
+   CUSTOM CANVAS
+============================================================ */
+
+customCanvasButton.addEventListener(
+    "click",
+    () => {
+
+        customCanvasContainer.classList.remove(
+            "hidden"
+        );
+
+
+        canvasSizeButtons.forEach(
+            button => {
+
+                button.classList.remove(
+                    "border-indigo-600",
+                    "bg-indigo-50",
+                    "text-indigo-700"
+                );
+
+                button.classList.add(
+                    "border-gray-200"
+                );
+            }
+        );
+
+
+        setCanvasSize(
+
+            canvasWidthInput.value,
+
+            canvasHeightInput.value
+
+        );
+    }
+);
+
+
+function updateCustomCanvas() {
+
+    setCanvasSize(
+
+        canvasWidthInput.value,
+
+        canvasHeightInput.value
+
+    );
+}
+
+
+canvasWidthInput.addEventListener(
+    "input",
+    updateCustomCanvas
+);
+
+
+canvasHeightInput.addEventListener(
+    "input",
+    updateCustomCanvas
+);
+
+
+/* ============================================================
+   IMAGE CONTROL HELPERS
+============================================================ */
+
+function clampNumber(
+    value,
+    min,
+    max,
+    fallback
+) {
+
+    if (
+        value === "" ||
+        value === null ||
+        value === undefined
+    ) {
+        return fallback;
+    }
+
+
+    const number =
+        Number(value);
+
+
+    if (
+        !Number.isFinite(number)
+    ) {
+        return fallback;
+    }
+
+
+    return Math.max(
+        min,
+        Math.min(
+            max,
+            number
+        )
+    );
+}
+
+
+/* ============================================================
+   ZOOM - SLIDER
+============================================================ */
+
+zoomSlider.addEventListener(
+    "input",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        const percent =
+            clampNumber(
+                zoomSlider.value,
+                10,
+                500,
+                100
+            );
+
+
+        state.zoom =
+            percent / 100;
+
+
+        zoomNumber.value =
+            percent;
+
+
+        drawCanvas();
+    }
+);
+
+
+/* ============================================================
+   ZOOM - NUMERIC INPUT
+============================================================ */
+
+zoomNumber.addEventListener(
+    "input",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        /*
+            Do not overwrite the user's field while
+            they are temporarily typing.
+        */
+
+        if (
+            zoomNumber.value === ""
+        ) {
+            return;
+        }
+
+
+        const percent =
+            clampNumber(
+                zoomNumber.value,
+                10,
+                500,
+                100
+            );
+
+
+        state.zoom =
+            percent / 100;
+
+
+        zoomSlider.value =
+            percent;
+
+
+        drawCanvas();
+    }
+);
+
+
+zoomNumber.addEventListener(
+    "blur",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        const percent =
+            clampNumber(
+                zoomNumber.value,
+                10,
+                500,
+                Math.round(
+                    state.zoom * 100
+                )
+            );
+
+
+        zoomNumber.value =
+            percent;
+
+        zoomSlider.value =
+            percent;
+
+        state.zoom =
+            percent / 100;
+
+        drawCanvas();
+    }
+);
+
+
+/* ============================================================
+   X POSITION - SLIDER
+============================================================ */
+
+xSlider.addEventListener(
+    "input",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        const value =
+            clampNumber(
+                xSlider.value,
+                -5000,
+                5000,
+                0
+            );
+
+
+        state.x =
+            value;
+
+
+        xNumber.value =
+            Math.round(value);
+
+
+        drawCanvas();
+    }
+);
+
+
+/* ============================================================
+   X POSITION - NUMERIC INPUT
+============================================================ */
+
+xNumber.addEventListener(
+    "input",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        if (
+            xNumber.value === ""
+        ) {
+            return;
+        }
+
+
+        const value =
+            clampNumber(
+                xNumber.value,
+                -5000,
+                5000,
+                0
+            );
+
+
+        state.x =
+            value;
+
+
+        xSlider.value =
+            value;
+
+
+        drawCanvas();
+    }
+);
+
+
+xNumber.addEventListener(
+    "blur",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        const value =
+            clampNumber(
+                xNumber.value,
+                -5000,
+                5000,
+                Math.round(
+                    state.x
+                )
+            );
+
+
+        xNumber.value =
+            Math.round(value);
+
+        xSlider.value =
+            value;
+
+        state.x =
+            value;
+
+        drawCanvas();
+    }
+);
+
+
+/* ============================================================
+   Y POSITION - SLIDER
+============================================================ */
+
+ySlider.addEventListener(
+    "input",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        const value =
+            clampNumber(
+                ySlider.value,
+                -5000,
+                5000,
+                0
+            );
+
+
+        state.y =
+            value;
+
+
+        yNumber.value =
+            Math.round(value);
+
+
+        drawCanvas();
+    }
+);
+
+
+/* ============================================================
+   Y POSITION - NUMERIC INPUT
+============================================================ */
+
+yNumber.addEventListener(
+    "input",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        if (
+            yNumber.value === ""
+        ) {
+            return;
+        }
+
+
+        const value =
+            clampNumber(
+                yNumber.value,
+                -5000,
+                5000,
+                0
+            );
+
+
+        state.y =
+            value;
+
+
+        ySlider.value =
+            value;
+
+
+        drawCanvas();
+    }
+);
+
+
+yNumber.addEventListener(
+    "blur",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        const value =
+            clampNumber(
+                yNumber.value,
+                -5000,
+                5000,
+                Math.round(
+                    state.y
+                )
+            );
+
+
+        yNumber.value =
+            Math.round(value);
+
+        ySlider.value =
+            value;
+
+        state.y =
+            value;
+
+        drawCanvas();
+    }
+);
+
+
+/* ============================================================
+   ENTER KEY - COMMIT NUMERIC VALUE
+============================================================ */
+
+[
+    zoomNumber,
+    xNumber,
+    yNumber
+].forEach(
+    input => {
+
+        input.addEventListener(
+            "keydown",
+            event => {
+
+                if (
+                    event.key ===
+                    "Enter"
+                ) {
+
+                    input.blur();
+                }
+            }
+        );
+    }
+);
+
+
+/* ============================================================
+   CENTER IMAGE
+============================================================ */
+
+centerImageButton.addEventListener(
+    "click",
+    () => {
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        if (!state) {
+            return;
+        }
+
+
+        state.x =
+            0;
+
+        state.y =
+            0;
+
+
+        updateEditor();
+    }
+);
+
+
+/* ============================================================
+   DRAG IMAGE
+============================================================ */
+
+previewCanvas.addEventListener(
+    "pointerdown",
+    event => {
+
+        if (
+            imageEntries.length === 0
+        ) {
+            return;
+        }
+
+
+        isDraggingImage =
+            true;
+
+
+        previewCanvas.classList.add(
+            "dragging"
+        );
+
+
+        previewCanvas.setPointerCapture(
+            event.pointerId
+        );
+
+
+        dragStartX =
+            event.clientX;
+
+
+        dragStartY =
+            event.clientY;
+
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        dragStartImageX =
+            state.x;
+
+
+        dragStartImageY =
+            state.y;
+    }
+);
+
+
+previewCanvas.addEventListener(
+    "pointermove",
+    event => {
+
+        if (
+            !isDraggingImage
+        ) {
+            return;
+        }
+
+
+        /*
+            Convert preview-pixel movement into
+            actual canvas-pixel movement.
+
+            The displayed canvas may be smaller than
+            its internal dimensions, so we calculate
+            the scale factor.
+        */
+
+        const rect =
+            previewCanvas.getBoundingClientRect();
+
+
+        const scaleX =
+            canvasWidth /
+            rect.width;
+
+
+        const scaleY =
+            canvasHeight /
+            rect.height;
+
+
+        const movementX =
+            (
+                event.clientX -
+                dragStartX
+            ) * scaleX;
+
+
+        const movementY =
+            (
+                event.clientY -
+                dragStartY
+            ) * scaleY;
+
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        state.x =
+            dragStartImageX +
+            movementX;
+
+
+        state.y =
+            dragStartImageY +
+            movementY;
+
+
+        /*
+            Keep slider values inside their range.
+        */
+
+        state.x =
+            Math.max(
+                -5000,
+                Math.min(
+                    5000,
+                    state.x
+                )
+            );
+
+
+        state.y =
+            Math.max(
+                -5000,
+                Math.min(
+                    5000,
+                    state.y
+                )
+            );
+
+
+        xSlider.value =
+            Math.round(
+                state.x
+            );
+
+        xNumber.value =
+            Math.round(
+                state.x
+            );
+
+
+        ySlider.value =
+            Math.round(
+                state.y
+            );
+
+        yNumber.value =
+            Math.round(
+                state.y
+            );
+
+
+        drawCanvas();
+    }
+);
+
+
+function stopDragging(
+    event
+) {
+
+    if (
+        !isDraggingImage
+    ) {
+        return;
+    }
+
+
+    isDraggingImage =
+        false;
+
+
+    previewCanvas.classList.remove(
+        "dragging"
+    );
+
+
+    try {
+
+        previewCanvas.releasePointerCapture(
+            event.pointerId
+        );
+
+    } catch (error) {
+        // Pointer capture may already have been released.
+    }
+}
+
+
+previewCanvas.addEventListener(
+    "pointerup",
+    stopDragging
+);
+
+
+previewCanvas.addEventListener(
+    "pointercancel",
+    stopDragging
+);
+
+
+/* ============================================================
+   ALT + MOUSE WHEEL ZOOM
+============================================================ */
+
+/*
+    Both zoom methods remain available:
+
+    1. Zoom slider / numeric input
+    2. Hold ALT + mouse wheel over the canvas
+
+    Alt + wheel:
+        wheel up   -> zoom in
+        wheel down -> zoom out
+
+    The zoom is centered around the mouse pointer, so the
+    point underneath the cursor stays approximately fixed
+    while zooming.
+
+    Normal mouse wheel scrolling is not intercepted.
+*/
+
+previewCanvas.addEventListener(
+    "wheel",
+    event => {
+
+        if (
+            !event.altKey
+        ) {
+            return;
+        }
+
+
+        if (
+            imageEntries.length === 0
+        ) {
+            return;
+        }
+
+
+        /*
+            Prevent the browser from interpreting
+            Alt + wheel as normal page scrolling.
+        */
+
+        event.preventDefault();
+
+
+        const state =
+            imageStates[
+                currentImageIndex
+            ];
+
+
+        const entry =
+            imageEntries[
+                currentImageIndex
+            ];
+
+
+        if (
+            !state ||
+            !entry
+        ) {
+            return;
+        }
+
+
+        /*
+            Mouse location inside the displayed canvas.
+        */
+
+        const rect =
+            previewCanvas.getBoundingClientRect();
+
+
+        if (
+            rect.width <= 0 ||
+            rect.height <= 0
+        ) {
+            return;
+        }
+
+
+        const mouseDisplayX =
+            event.clientX -
+            rect.left;
+
+
+        const mouseDisplayY =
+            event.clientY -
+            rect.top;
+
+
+        /*
+            Convert mouse position from the displayed
+            preview into actual canvas coordinates.
+        */
+
+        const displayScaleX =
+            canvasWidth /
+            rect.width;
+
+
+        const displayScaleY =
+            canvasHeight /
+            rect.height;
+
+
+        const mouseCanvasX =
+            mouseDisplayX *
+            displayScaleX;
+
+
+        const mouseCanvasY =
+            mouseDisplayY *
+            displayScaleY;
+
+
+        /*
+            Current image geometry.
+        */
+
+        const oldScale =
+            state.baseScale *
+            state.zoom;
+
+
+        const oldWidth =
+            entry.width *
+            oldScale;
+
+
+        const oldHeight =
+            entry.height *
+            oldScale;
+
+
+        const oldDrawX =
+            (
+                canvasWidth -
+                oldWidth
+            ) / 2 +
+            state.x;
+
+
+        const oldDrawY =
+            (
+                canvasHeight -
+                oldHeight
+            ) / 2 +
+            state.y;
+
+
+        /*
+            Find the image coordinate under the mouse.
+        */
+
+        const imagePointX =
+            (
+                mouseCanvasX -
+                oldDrawX
+            ) /
+            oldScale;
+
+
+        const imagePointY =
+            (
+                mouseCanvasY -
+                oldDrawY
+            ) /
+            oldScale;
+
+
+        /*
+            Wheel delta is normalized so the behavior is
+            reasonably consistent across mouse/trackpad
+            devices.
+        */
+
+        const direction =
+            event.deltaY < 0
+                ? 1
+                : -1;
+
+
+        /*
+            Change zoom in 5% steps.
+
+            This is deliberately smaller than a huge jump
+            so the user can make precise adjustments.
+        */
+
+        const zoomStep =
+            0.05;
+
+
+        const oldZoom =
+            state.zoom;
+
+
+        let newZoom =
+            oldZoom +
+            (
+                direction *
+                zoomStep
+            );
+
+
+        /*
+            Clamp to the same limits as the zoom slider.
+        */
+
+        newZoom =
+            Math.max(
+                0.10,
+                Math.min(
+                    5.00,
+                    newZoom
+                )
+            );
+
+
+        /*
+            If already at the limit, nothing needs to change.
+        */
+
+        if (
+            Math.abs(
+                newZoom -
+                oldZoom
+            ) < 0.000001
+        ) {
+
+            return;
+        }
+
+
+        /*
+            New image scale and dimensions.
+        */
+
+        const newScale =
+            state.baseScale *
+            newZoom;
+
+
+        const newWidth =
+            entry.width *
+            newScale;
+
+
+        const newHeight =
+            entry.height *
+            newScale;
+
+
+        /*
+            Keep the same image point underneath
+            the mouse pointer.
+
+            New draw position is calculated so:
+
+              mouse = drawPosition + imagePoint * scale
+        */
+
+        const newDrawX =
+            mouseCanvasX -
+            (
+                imagePointX *
+                newScale
+            );
+
+
+        const newDrawY =
+            mouseCanvasY -
+            (
+                imagePointY *
+                newScale
+            );
+
+
+        /*
+            Convert back to our center-relative
+            x/y position representation.
+        */
+
+        state.x =
+            newDrawX -
+            (
+                canvasWidth -
+                newWidth
+            ) / 2;
+
+
+        state.y =
+            newDrawY -
+            (
+                canvasHeight -
+                newHeight
+            ) / 2;
+
+
+        state.zoom =
+            newZoom;
+
+
+        /*
+            Keep positions inside the existing numeric
+            input range.
+        */
+
+        state.x =
+            Math.max(
+                -5000,
+                Math.min(
+                    5000,
+                    state.x
+                )
+            );
+
+
+        state.y =
+            Math.max(
+                -5000,
+                Math.min(
+                    5000,
+                    state.y
+                )
+            );
+
+
+        /*
+            Synchronize slider + editable number fields.
+        */
+
+        const zoomPercent =
+            Math.round(
+                newZoom *
+                100
+            );
+
+
+        zoomSlider.value =
+            zoomPercent;
+
+
+        zoomNumber.value =
+            zoomPercent;
+
+
+        xSlider.value =
+            Math.round(
+                state.x
+            );
+
+
+        xNumber.value =
+            Math.round(
+                state.x
+            );
+
+
+        ySlider.value =
+            Math.round(
+                state.y
+            );
+
+
+        yNumber.value =
+            Math.round(
+                state.y
+            );
+
+
+        /*
+            Redraw.
+        */
+
+        drawCanvas();
+    },
+    {
+        passive: false
+    }
+);
+
+
+/*
+    Prevent the browser's normal page zoom behavior when
+    Alt + wheel is used while the pointer is over the canvas.
+*/
+
+canvasViewport.addEventListener(
+    "wheel",
+    event => {
+
+        if (
+            event.altKey
+        ) {
+
+            event.preventDefault();
+        }
+    },
+    {
+        passive: false
+    }
+);
+
+
+/* ============================================================
+   SLIDESHOW
+============================================================ */
+
+
+
+previousButton.addEventListener(
+    "click",
+    () => {
+
+        if (
+            currentImageIndex <= 0
+        ) {
+            return;
+        }
+
+
+        currentImageIndex--;
+
+        updateEditor();
+    }
+);
+
+
+nextButton.addEventListener(
+    "click",
+    () => {
+
+        if (
+            currentImageIndex >=
+            imageEntries.length - 1
+        ) {
+            return;
+        }
+
+
+        currentImageIndex++;
+
+        updateEditor();
+    }
+);
+
+
+/*
+    Keyboard navigation.
+*/
+
+document.addEventListener(
+    "keydown",
+    event => {
+
+        /*
+            Don't intercept arrow keys while the user
+            is typing in a number input.
+        */
+
+        const tag =
+            event.target.tagName;
+
+        if (
+            tag === "INPUT" ||
+            tag === "TEXTAREA" ||
+            tag === "SELECT"
+        ) {
+            return;
+        }
+
+
+        if (
+            event.key === "ArrowLeft"
+        ) {
+
+            previousButton.click();
+        }
+
+
+        if (
+            event.key === "ArrowRight"
+        ) {
+
+            nextButton.click();
+        }
+    }
+);
+
+
+/* ============================================================
+   REMOVE / UPLOAD EVENTS
+============================================================ */
+
+browseButton.addEventListener(
+    "click",
+    () => {
+
+        fileInput.click();
+    }
+);
+
+
+fileInput.addEventListener(
+    "change",
+    event => {
+
+        handleFiles(
+            event.target.files
+        );
+    }
+);
+
+
+removeFile.addEventListener(
+    "click",
+    () => {
+
+        uploadedFiles = [];
+
+        imageEntries = [];
+
+        imageStates = [];
+
+        currentImageIndex = 0;
+
+        uploadMode = "";
+
+        fileInput.value = "";
+
+
+        fileInfo.classList.add(
+            "hidden"
+        );
+
+        imageCountInfo.classList.add(
+            "hidden"
+        );
+
+        editorSection.classList.add(
+            "hidden"
+        );
+
+        outputSection.classList.add(
+            "hidden"
+        );
+
+        processSection.classList.add(
+            "hidden"
+        );
+
+        progressSection.classList.add(
+            "hidden"
+        );
+
+        resultSection.classList.add(
+            "hidden"
+        );
+
+
+        resetResultDownloads();
+
+
+        thumbnailContainer.innerHTML =
+            "";
+
+
+        if (
+            outputZipUrl
+        ) {
+
+            URL.revokeObjectURL(
+                outputZipUrl
+            );
+
+            outputZipUrl =
+                null;
+        }
+    }
+);
+
+
+/* ============================================================
+   DRAG AND DROP UPLOAD
+============================================================ */
+
+dropZone.addEventListener(
+    "dragover",
+    event => {
+
+        event.preventDefault();
+
+        dropZone.classList.add(
+            "dragover"
+        );
+    }
+);
+
+
+dropZone.addEventListener(
+    "dragleave",
+    () => {
+
+        dropZone.classList.remove(
+            "dragover"
+        );
+    }
+);
+
+
+dropZone.addEventListener(
+    "drop",
+    event => {
+
+        event.preventDefault();
+
+        dropZone.classList.remove(
+            "dragover"
+        );
+
+
+        handleFiles(
+            event.dataTransfer.files
+        );
+    }
+);
+
+
+/* ============================================================
+   EXPORT FILENAME
+============================================================ */
+
+function getExportFilename(
+    originalName,
+    extension
+) {
+
+    const originalExtension =
+        getExtension(
+            originalName
+        );
+
+
+    if (
+        outputFormat.value ===
+        "original"
+    ) {
+
+        if (
+            originalExtension ===
+                "gif" ||
+            originalExtension ===
+                "bmp" ||
+            originalExtension ===
+                "tif" ||
+            originalExtension ===
+                "tiff"
+        ) {
+
+            return (
+                removeExtension(
+                    originalName
+                ) +
+                "." +
+                extension
+            );
+        }
+
+
+        return originalName;
+    }
+
+
+    return (
+        removeExtension(
+            originalName
+        ) +
+        "." +
+        extension
+    );
+}
+
+
+/* ============================================================
+   RENDER FINAL IMAGE
+============================================================ */
+
+function renderCurrentStateToBlob(
+    entry,
+    state
+) {
+
+    const canvas =
+        document.createElement(
+            "canvas"
+        );
+
+
+    canvas.width =
+        canvasWidth;
+
+    canvas.height =
+        canvasHeight;
+
+
+    const ctx =
+        canvas.getContext(
+            "2d"
+        );
+
+
+    /*
+        White canvas.
+    */
+
+    ctx.fillStyle =
+        "#ffffff";
+
+
+    ctx.fillRect(
+        0,
+        0,
+        canvasWidth,
+        canvasHeight
+    );
+
+
+    /*
+        Same calculation used by the editor.
+    */
+
+    const scale =
+        state.baseScale *
+        state.zoom;
+
+
+    const drawWidth =
+        entry.width *
+        scale;
+
+
+    const drawHeight =
+        entry.height *
+        scale;
+
+
+    const drawX =
+        (
+            canvasWidth -
+            drawWidth
+        ) / 2 +
+        state.x;
+
+
+    const drawY =
+        (
+            canvasHeight -
+            drawHeight
+        ) / 2 +
+        state.y;
+
+
+    ctx.imageSmoothingEnabled =
+        true;
+
+
+    ctx.imageSmoothingQuality =
+        "high";
+
+
+    ctx.drawImage(
+
+        entry.image,
+
+        drawX,
+        drawY,
+
+        drawWidth,
+        drawHeight
+    );
+
+
+    const settings =
+        getOutputSettings(
+            entry.name
+        );
+
+
+    return new Promise(
+        (
+            resolve,
+            reject
+        ) => {
+
+            let quality =
+                0.95;
+
+
+            if (
+                settings.mime ===
+                "image/png"
+            ) {
+
+                quality =
+                    undefined;
+            }
+
+
+            canvas.toBlob(
+                blob => {
+
+                    if (!blob) {
+
+                        reject(
+                            new Error(
+                                "Could not create output image."
+                            )
+                        );
+
+                        return;
+                    }
+
+
+                    resolve({
+
+                        blob:
+                            blob,
+
+                        extension:
+                            settings.extension
+                    });
+
+                },
+
+                settings.mime,
+
+                quality
+            );
+        }
+    );
+}
+
+
+/* ============================================================
+   ENABLE ZIP DOWNLOAD
+============================================================ */
+
+function enableZipDownload(
+    url,
+    filename
+) {
+
+    downloadButton.href =
+        url;
+
+    downloadButton.download =
+        filename;
+
+
+    downloadButton.classList.remove(
+        "download-disabled"
+    );
+}
+
+
+/* ============================================================
+   CREATE DIRECT DOWNLOAD BUTTON
+============================================================ */
+
+function addDirectDownload(
+    result,
+    filename,
+    index
+) {
+
+    const url =
+        URL.createObjectURL(
+            result.blob
+        );
+
+
+    directDownloadUrls.push(
+        url
+    );
+
+
+    const link =
+        document.createElement(
+            "a"
+        );
+
+
+    link.href =
+        url;
+
+
+    link.download =
+        filename;
+
+
+    link.className =
+        "block w-full px-4 py-3 bg-green-600 hover:bg-green-700 text-white rounded-lg font-medium text-center";
+
+
+    link.textContent =
+        `Download ${index + 1}: ${filename}`;
+
+
+    directDownloads.appendChild(
+        link
+    );
+}
+
+
+/* ============================================================
+   MAIN EXPORT
+============================================================ */
+
+async function exportImages() {
+
+    if (
+        imageEntries.length === 0
+    ) {
+
+        alert(
+            "Please upload images first."
+        );
+
+        return;
+    }
+
+
+    processButton.disabled =
+        true;
+
+
+    resultSection.classList.add(
+        "hidden"
+    );
+
+
+    progressSection.classList.remove(
+        "hidden"
+    );
+
+
+    resetResultDownloads();
+
+
+    errorContainer.classList.add(
+        "hidden"
+    );
+
+
+    errorList.innerHTML =
+        "";
+
+
+    progressBar.style.width =
+        "0%";
+
+
+    progressPercent.textContent =
+        "0%";
+
+
+    progressText.textContent =
+        "Preparing export...";
+
+
+    processedCount.textContent =
+        `0 / ${imageEntries.length}`;
+
+
+    currentFile.textContent =
+        "-";
+
+
+    startSpinner();
+
+
+    try {
+
+        const total =
+            imageEntries.length;
+
+
+        /*
+            <= 15 images:
+                individual downloads
+
+            > 15:
+                ZIP
+        */
+
+        const directMode =
+            total <= 15;
+
+
+        const zip =
+            directMode
+                ? null
+                : new JSZip();
+
+
+        const errors = [];
+
+
+        for (
+            let i = 0;
+            i < total;
+            i++
+        ) {
+
+            const entry =
+                imageEntries[i];
+
+
+            const state =
+                imageStates[i];
+
+
+            currentFile.textContent =
+                entry.name;
+
+
+            progressText.textContent =
+                `Exporting ${i + 1} of ${total}`;
+
+
+            try {
+
+                const result =
+                    await renderCurrentStateToBlob(
+                        entry,
+                        state
+                    );
+
+
+                const filename =
+                    getExportFilename(
+                        entry.name,
+                        result.extension
+                    );
+
+
+                if (
+                    directMode
+                ) {
+
+                    addDirectDownload(
+                        result,
+                        filename,
+                        i
+                    );
+
+                } else {
+
+                    let zipPath =
+                        entry.name;
+
+
+                    /*
+                        Preserve ZIP folder structure.
+                    */
+
+                    if (
+                        uploadMode ===
+                            "zip"
+                    ) {
+
+                        /*
+                            Keep original path.
+                        */
+
+                        zipPath =
+                            entry.name;
+
+                    } else {
+
+                        zipPath =
+                            entry.name;
+                    }
+
+
+                    /*
+                        If a specific output format
+                        is selected, change extension.
+                    */
+
+                    const originalExtension =
+                        getExtension(
+                            zipPath
+                        );
+
+
+                    if (
+                        outputFormat.value !==
+                        "original"
+                    ) {
+
+                        zipPath =
+                            removeExtension(
+                                zipPath
+                            ) +
+                            "." +
+                            result.extension;
+
+                    } else if (
+
+                        originalExtension ===
+                            "gif" ||
+
+                        originalExtension ===
+                            "bmp" ||
+
+                        originalExtension ===
+                            "tif" ||
+
+                        originalExtension ===
+                            "tiff"
+
+                    ) {
+
+                        zipPath =
+                            removeExtension(
+                                zipPath
+                            ) +
+                            "." +
+                            result.extension;
+                    }
+
+
+                    zip.file(
+                        zipPath,
+                        result.blob
+                    );
+                }
+
+
+            } catch (error) {
+
+                console.error(
+                    entry.name,
+                    error
+                );
+
+
+                errors.push({
+
+                    filename:
+                        entry.name,
+
+                    error:
+                        error.message
+                });
+            }
+
+
+            const completed =
+                i + 1;
+
+
+            const percent =
+                Math.round(
+                    (
+                        completed /
+                        total
+                    ) * 100
+                );
+
+
+            progressBar.style.width =
+                `${percent}%`;
+
+
+            progressPercent.textContent =
+                `${percent}%`;
+
+
+            processedCount.textContent =
+                `${completed} / ${total}`;
+
+
+            if (
+                i % 3 === 0
+            ) {
+
+                await new Promise(
+                    resolve =>
+                        setTimeout(
+                            resolve,
+                            0
+                        )
+                );
+            }
+        }
+
+
+        /* =====================================================
+           DIRECT MODE
+        =================================================== */
+
+        if (
+            directMode
+        ) {
+
+            progressBar.style.width =
+                "100%";
+
+
+            progressPercent.textContent =
+                "100%";
+
+
+            progressText.textContent =
+                "Processing Complete";
+
+
+            currentFile.textContent =
+                "Images ready";
+
+
+            stopSpinnerSuccess();
+
+
+            directDownloadsContainer.classList.remove(
+                "hidden"
+            );
+
+
+            resultSection.classList.remove(
+                "hidden"
+            );
+
+
+            resultSummary.textContent =
+                `${total - errors.length} of ${total} images exported. ` +
+                `Since there are 15 or fewer images, they are available individually.`;
+
+        }
+
+
+        /* =====================================================
+           ZIP MODE
+        =================================================== */
+
+        else {
+
+            progressText.textContent =
+                "Creating ZIP file...";
+
+
+            currentFile.textContent =
+                "Compressing...";
+
+
+            const outputBlob =
+                await zip.generateAsync(
+                    {
+                        type:
+                            "blob",
+
+                        compression:
+                            "DEFLATE",
+
+                        compressionOptions:
+                        {
+                            level:
+                                6
+                        }
+                    },
+
+                    metadata => {
+
+                        /*
+                            Keep progress within the
+                            final 95-100% section.
+                        */
+
+                        const percent =
+                            Math.round(
+                                metadata.percent
+                            );
+
+
+                        progressBar.style.width =
+                            `${percent}%`;
+
+
+                        progressPercent.textContent =
+                            `${percent}%`;
+                    }
+                );
+
+
+            if (
+                outputZipUrl
+            ) {
+
+                URL.revokeObjectURL(
+                    outputZipUrl
+                );
+            }
+
+
+            outputZipUrl =
+                URL.createObjectURL(
+                    outputBlob
+                );
+
+
+            progressBar.style.width =
+                "100%";
+
+
+            progressPercent.textContent =
+                "100%";
+
+
+            progressText.textContent =
+                "Processing Complete";
+
+
+            currentFile.textContent =
+                "ZIP ready";
+
+
+            stopSpinnerSuccess();
+
+
+            enableZipDownload(
+
+                outputZipUrl,
+
+                `processed_images_${canvasWidth}x${canvasHeight}.zip`
+
+            );
+
+
+            downloadButton.classList.remove(
+                "hidden"
+            );
+
+
+            resultSection.classList.remove(
+                "hidden"
+            );
+
+
+            resultSummary.textContent =
+                `${total - errors.length} of ${total} images exported. ` +
+                `Because there are more than 15 images, they have been packaged into one ZIP. ` +
+                `Canvas: ${canvasWidth} × ${canvasHeight}. ` +
+                `ZIP size: ${formatBytes(outputBlob.size)}.`;
+        }
+
+
+        /* =====================================================
+           ERRORS
+        =================================================== */
+
+        if (
+            errors.length > 0
+        ) {
+
+            errorContainer.classList.remove(
+                "hidden"
+            );
+
+
+            errors.forEach(
+                item => {
+
+                    const div =
+                        document.createElement(
+                            "div"
+                        );
+
+
+                    div.className =
+                        "mb-2";
+
+
+                    div.textContent =
+                        `${item.filename}: ${item.error}`;
+
+
+                    errorList.appendChild(
+                        div
+                    );
+                }
+            );
+        }
+
+
+        if (
+            errors.length === total
+        ) {
+
+            stopSpinnerError();
+
+
+            progressText.textContent =
+                "Export Failed";
+        }
+
+
+    } catch (error) {
+
+        console.error(
+            error
+        );
+
+
+        stopSpinnerError();
+
+
+        progressText.textContent =
+            "Export Failed";
+
+
+        currentFile.textContent =
+            error.message;
+
+
+        alert(
+            "Export error: " +
+            error.message
+        );
+
+    } finally {
+
+        processButton.disabled =
+            false;
+    }
+}
+
+
+/* ============================================================
+   EXPORT BUTTON
+============================================================ */
+
+processButton.addEventListener(
+    "click",
+    exportImages
+);
+
+
+/* ============================================================
+   INITIALIZE
+============================================================ */
+
+canvasWidth =
+    500;
+
+canvasHeight =
+    500;
+
+
+canvasWidthInput.value =
+    500;
+
+canvasHeightInput.value =
+    500;
+
+
+canvasSizeLabel.textContent =
+    "500 × 500";
+
+canvasPreviewSize.textContent =
+    "500 × 500";
+
+updateVisibleCanvasSize();
+
+resetResultDownloads();
+
+</script>
+
+</body>
+</html>
